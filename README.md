@@ -57,6 +57,11 @@ Telegram-бот для бронювання бажань тваринок + пу
 
 ## Airtable
 
+**Бойова база вже створена:** «AdoptMe — Різдвяні бажання звірят» (`appqqgKMrMxJ2iboM`), робочий простір Gostomel Shelter.
+У «Бажаннях» — 4 тестові рядки з позначкою ТЕСТ (видалити перед запуском). Боту потрібен лише токен.
+
+Для нової бази (наприклад, окремої тестової):
+
 1. Створити порожню базу, токен (scopes `data.records:read/write`, `schema.bases:read/write`, доступ лише до цієї бази).
 2. `AIRTABLE_TOKEN=… AIRTABLE_BASE_ID=… .venv/bin/python scripts/airtable_setup.py` — створить таблиці «Бажання» і «Учасники» з усіма колонками й описами.
 3. Каталог: імпорт CSV у «Бажання» (шаблон: `python scripts/airtable_setup.py --csv-template wishes.csv`).

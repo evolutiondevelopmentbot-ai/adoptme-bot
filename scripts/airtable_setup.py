@@ -29,7 +29,7 @@ CHECK = {"type": "checkbox", "options": {"icon": "check", "color": "greenBright"
 FILES = {"type": "multipleAttachments"}
 DATETIME = {"type": "dateTime", "options": {"dateFormat": {"name": "european"},
                                             "timeFormat": {"name": "24hour"},
-                                            "timeZone": "Europe/Kyiv"}}
+                                            "timeZone": "Europe/Kiev"}}  # Airtable не знає назви Europe/Kyiv
 
 
 def select(*names: str) -> dict:
