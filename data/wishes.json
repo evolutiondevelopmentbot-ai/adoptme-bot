@@ -1,0 +1,14 @@
+{
+  "_comment": "ТЕСТОВІ дані. Формат = site/data.js. Замінити реальним каталогом і виконати /reload у чаті команди. status тут — лише ручне перевизначення (booked/done), інакше статус веде бот.",
+  "wishes": [
+    {"id": "jack", "name": "Джек", "shelter": "Gostomel Shelter", "img": "img/jack.jpg",
+     "gift": "Дрова на зиму", "amount": "2 м³", "price": 2500, "type": "item",
+     "short": "Джек мерзне у вольєрі, дрова зігріють увесь притулок.", "letter": ""},
+    {"id": "den", "name": "Ден", "shelter": "Gostomel Shelter", "img": "img/den.jpg",
+     "gift": "Засіб від бліх і кліщів", "amount": "3 упаковки", "price": 400, "priceMax": 500, "type": "item",
+     "short": "Ден дуже чухається і мріє про спокійну зиму.", "letter": ""},
+    {"id": "rey", "name": "Рей", "shelter": "Gostomel Shelter", "img": "img/rey.jpg",
+     "gift": "Оплата рахунку ветеринара", "amount": "", "price": 1500, "type": "money",
+     "short": "Рею потрібне обстеження.", "letter": ""}
+  ]
+}
