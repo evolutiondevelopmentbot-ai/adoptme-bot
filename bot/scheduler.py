@@ -38,6 +38,13 @@ async def _team(bot: Bot, app: App, text: str) -> None:
 async def tick(app: App, bot: Bot) -> None:
     now, day, store = app.now(), app.cfg.day_seconds, app.store
 
+    # 0. Після дати зберігання — знеособлюємо персональні дані (один раз).
+    if app.purge_due() and not store.purged():
+        n = store.purge_personal_data(now)
+        log.info("personal data purged in %s bookings", n)
+        await _team(bot, app, f"🧹 Персональні дані учасників видалено ({n} записів).")
+        return
+
     # 1. Автоскасування прострочених броней.
     for b in store.due_expired(now):
         try:

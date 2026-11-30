@@ -23,15 +23,16 @@ def _float_list(name: str, default: str) -> list[float]:
 @dataclass
 class Config:
     bot_token: str
+    # Необов'язкова група для службових сповіщень (нова бронь, ТТН, автоскасування).
+    # Підтримки людей через неї немає — «Написати команді» веде на SUPPORT_USERNAME.
     team_chat_id: int | None
-    # Telegram id людей з команди, яким дозволені командні команди.
-    # Порожньо = будь-хто з чату команди.
+    # Telegram id людей з команди, яким дозволені службові команди в цій групі.
     team_admin_ids: set[int]
+    support_username: str
     site_url: str
     privacy_url: str
     db_path: Path
     wishes_path: Path
-    shelters_path: Path
     # Тривалість «дня» в секундах. 86400 — бойовий режим; 60 — тест (день = хвилина).
     day_seconds: int
     hold_days: float
@@ -50,10 +51,15 @@ class Config:
     cors_origins: list[str]
     # Останній день, коли можна бронювати (YYYY-MM-DD, київський час). Порожньо — без обмеження.
     booking_closes: str
+    # Хто обробляє персональні дані і до якої дати їх зберігаємо (YYYY-MM-DD, включно).
+    pd_controller: str = "ГО «АДОПТМІ ДЕЙС»"
+    pd_keep_until: str = "2027-01-31"
     # Airtable (необов'язково)
     airtable_token: str = ""
     airtable_base: str = ""
     airtable_bookings_table: str = "Учасники"
+    airtable_wishes_table: str = "Бажання"
+    airtable_wishes_enabled: bool = True
     timezone: str = "Europe/Kyiv"
     extra: dict = field(default_factory=dict)
 
@@ -68,9 +74,11 @@ class Config:
 
 def _load_dotenv(path: Path) -> None:
     """Мінімальний читач .env (без залежностей). Змінні оточення мають пріоритет."""
-    if not path.exists():
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:  # немає файлу або немає прав — змінні вже могли прийти від systemd
         return
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in lines:
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -88,14 +96,14 @@ def load_config() -> Config:
         bot_token=_env("BOT_TOKEN"),
         team_chat_id=int(team_chat) if team_chat else None,
         team_admin_ids=admins,
+        support_username=_env("SUPPORT_USERNAME").lstrip("@"),
         site_url=_env("SITE_URL", "https://adoptme-bazhannia.netlify.app").rstrip("/"),
         privacy_url=_env("PRIVACY_URL"),
         db_path=Path(_env("DB_PATH", str(base / "data" / "bot.sqlite3"))),
         wishes_path=Path(_env("WISHES_PATH", str(base / "data" / "wishes.json"))),
-        shelters_path=Path(_env("SHELTERS_PATH", str(base / "data" / "shelters.json"))),
         day_seconds=_int("DAY_SECONDS", 86400),
-        hold_days=float(_env("HOLD_DAYS", "5")),
-        remind_before_days=_float_list("REMIND_BEFORE_DAYS", "2,1"),
+        hold_days=float(_env("HOLD_DAYS", "3")),
+        remind_before_days=_float_list("REMIND_BEFORE_DAYS", "1,0.125"),
         draft_remind_hours=float(_env("DRAFT_REMIND_HOURS", "2")),
         draft_drop_hours=float(_env("DRAFT_DROP_HOURS", "48")),
         thanks_due_days=float(_env("THANKS_DUE_DAYS", "6")),
@@ -106,7 +114,12 @@ def load_config() -> Config:
         cors_origins=[o.strip().rstrip("/") for o in _env(
             "CORS_ORIGINS", "https://adoptme-bazhannia.netlify.app").split(",") if o.strip()],
         booking_closes=_env("BOOKING_CLOSES"),
+        pd_controller=_env("PD_CONTROLLER", "ГО «АДОПТМІ ДЕЙС»"),
+        pd_keep_until=_env("PD_KEEP_UNTIL", "2027-01-31"),
         airtable_token=_env("AIRTABLE_TOKEN"),
         airtable_base=_env("AIRTABLE_BASE_ID"),
         airtable_bookings_table=_env("AIRTABLE_BOOKINGS_TABLE", "Учасники"),
+        airtable_wishes_table=_env("AIRTABLE_WISHES_TABLE", "Бажання"),
+        # 1 — каталог бажань береться з Airtable; 0 — з файлу data/wishes.json
+        airtable_wishes_enabled=_env("AIRTABLE_WISHES", "1") != "0",
     )

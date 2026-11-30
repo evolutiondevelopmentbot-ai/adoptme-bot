@@ -5,14 +5,14 @@ import csv
 import io
 import logging
 
-from aiogram import Bot, F, Router
+from aiogram import Bot, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import BaseFilter, Command, CommandObject
 from aiogram.types import BufferedInputFile, Message
 
 from . import texts as T
 from .context import App
-from .db import BookingError, load_wishes_file
+from .db import BookingError
 
 log = logging.getLogger(__name__)
 router = Router(name="team")
@@ -232,35 +232,14 @@ async def team_export(msg: Message, app: App) -> None:
 
 @router.message(Command("reload"), TeamAdmin())
 async def team_reload(msg: Message, app: App) -> None:
+    from .catalog import CatalogError
+    from .sync import reload_catalog
     try:
-        n = app.store.load_wishes(load_wishes_file(app.cfg.wishes_path))
-    except Exception as ex:  # noqa: BLE001 — показуємо помилку команді
-        await msg.answer(f"Помилка в файлі бажань: {T.e(ex)}")
+        n, errors = await reload_catalog(app)
+    except (CatalogError, OSError) as ex:
+        await msg.answer(f"Помилка в каталозі: {T.e(ex)}")
         return
-    from .db import Shelters
-    app.shelters = Shelters.load(app.cfg.shelters_path)
-    await msg.answer(f"Каталог оновлено: {n} бажань.")
-
-
-@router.message(F.reply_to_message)
-async def team_reply(msg: Message, app: App, bot: Bot) -> None:
-    """Відповідь (reply) на повідомлення людини -> копія людині."""
-    if msg.reply_to_message.from_user is None or not msg.reply_to_message.from_user.is_bot:
-        return
-    uid = app.store.support_user(msg.reply_to_message.message_id)
-    if uid is None or (msg.text or "").startswith("/"):
-        return
-    try:
-        await bot.copy_message(uid, msg.chat.id, msg.message_id)
-    except TelegramAPIError as ex:
-        await msg.reply(f"Не вдалося доставити: {T.e(ex)}")
-        return
-    # Людина може одразу відповісти — її наступне повідомлення піде в чат команди.
-    app.store.set_state(uid, "ask_team")
-    owner, new = app.store.claim_support(uid, msg.from_user.id, msg.from_user.full_name)
-    if new:
-        await msg.reply(f"✅ Доставлено. Цю розмову веде {T.e(owner['owner_name'])}.")
-    elif owner["owner_id"] != msg.from_user.id:
-        await msg.reply(f"✅ Доставлено. (Розмову веде {T.e(owner['owner_name'])}.)")
-    else:
-        await msg.reply("✅ Доставлено.")
+    text = f"Каталог оновлено: {n} бажань."
+    if errors:
+        text += "\n⚠️ Пропущено:\n" + "\n".join(T.e(x) for x in errors[:20])
+    await msg.answer(text)

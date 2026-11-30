@@ -11,14 +11,15 @@ from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
 from aiogram.methods import TelegramMethod
-from aiogram.types import Chat, Message, MessageId, Update, User
+from aiogram.types import Chat, File, Message, MessageId, Update, User
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from bot.config import Config  # noqa: E402
 from bot.context import App  # noqa: E402
-from bot.db import Shelters, Store, load_wishes_file  # noqa: E402
+from bot.catalog import from_file  # noqa: E402
+from bot.db import Store  # noqa: E402
 from bot.main import build_dispatcher  # noqa: E402
 
 TEAM = -100500
@@ -42,13 +43,15 @@ class FakeSession(BaseSession):
                            text=getattr(method, "text", None) or getattr(method, "caption", None))
         if ret is MessageId:
             return MessageId(message_id=next(self.ids))
+        if ret is File:
+            return File(file_id=method.file_id, file_unique_id="u", file_path="photos/file_1.jpg")
         return True
 
     async def close(self):
         pass
 
-    async def stream_content(self, *a, **kw):  # pragma: no cover
-        yield b""
+    async def stream_content(self, *a, **kw):
+        yield b"SCREENSHOT-BYTES"
 
 
 class Clock:
@@ -63,17 +66,16 @@ class Harness:
     def __init__(self, tmp: Path):
         self.clock = Clock()
         self.cfg = Config(
-            bot_token="1:x", team_chat_id=TEAM, team_admin_ids=set(),
+            bot_token="1:x", team_chat_id=TEAM, team_admin_ids=set(), support_username="adoptme_help",
             site_url="https://site.test", privacy_url="", db_path=tmp / "db.sqlite3",
-            wishes_path=ROOT / "data" / "wishes.json", shelters_path=ROOT / "data" / "shelters.json",
-            day_seconds=DAY, hold_days=5, remind_before_days=[2, 1], draft_remind_hours=2,
+            wishes_path=ROOT / "data" / "wishes.json",
+            day_seconds=DAY, hold_days=3, remind_before_days=[1, 0.125], draft_remind_hours=2,
             draft_drop_hours=48, thanks_due_days=6, max_active_per_user=3, tick_seconds=1,
             http_host="127.0.0.1", http_port=0, cors_origins=["https://site.test"],
             booking_closes="")
         self.store = Store(self.cfg.db_path)
-        self.store.load_wishes(load_wishes_file(self.cfg.wishes_path))
-        self.app = App(cfg=self.cfg, store=self.store, shelters=Shelters.load(self.cfg.shelters_path),
-                       clock=self.clock)
+        self.store.load_wishes(from_file(self.cfg.wishes_path))
+        self.app = App(cfg=self.cfg, store=self.store, clock=self.clock)
         self.session = FakeSession()
         self.bot = Bot("1:x", session=self.session, default=DefaultBotProperties(parse_mode="HTML"))
         from bot import handlers_team, handlers_user
@@ -158,6 +160,9 @@ class Harness:
         await self.text(uid, f"/start w_{wish}")
         await self.click(uid, f"wish:{wish}")
         d = self.store.current_draft(uid)
+        if d["step"] == "consent":
+            await self.click(uid, f"d:agree:{d['id']}")
+            d = self.store.current_draft(uid)
         if d["step"] == "saved":
             await self.click(uid, f"d:saved:{d['id']}")
         else:

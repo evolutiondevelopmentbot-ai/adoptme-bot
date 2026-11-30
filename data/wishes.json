@@ -1,14 +1,20 @@
 {
-  "_comment": "ТЕСТОВІ дані. Формат = site/data.js. Замінити реальним каталогом і виконати /reload у чаті команди. status тут — лише ручне перевизначення (booked/done), інакше статус веде бот.",
+  "_comment": "ТЕСТОВІ дані (використовуються, якщо каталог НЕ з Airtable: AIRTABLE_WISHES=0). Формат = site/data.js + species, np, requisites, published. status — лише ручне перевизначення (booked/done).",
   "wishes": [
-    {"id": "jack", "name": "Джек", "shelter": "Gostomel Shelter", "img": "img/jack.jpg",
+    {"id": "jack", "name": "Джек", "species": "dog", "shelter": "Gostomel Shelter", "img": "img/jack.jpg",
      "gift": "Дрова на зиму", "amount": "2 м³", "price": 2500, "type": "item",
-     "short": "Джек мерзне у вольєрі, дрова зігріють увесь притулок.", "letter": ""},
-    {"id": "den", "name": "Ден", "shelter": "Gostomel Shelter", "img": "img/den.jpg",
+     "short": "Джек мерзне у вольєрі, дрова зігріють увесь притулок.", "letter": "",
+     "np": {"city": "Гостомель", "branch": "Відділення №1", "recipient": "ТЕСТ Отримувач", "phone": "+380000000000"}},
+    {"id": "den", "name": "Ден", "species": "dog", "shelter": "Gostomel Shelter", "img": "img/den.jpg",
      "gift": "Засіб від бліх і кліщів", "amount": "3 упаковки", "price": 400, "priceMax": 500, "type": "item",
-     "short": "Ден дуже чухається і мріє про спокійну зиму.", "letter": ""},
-    {"id": "rey", "name": "Рей", "shelter": "Gostomel Shelter", "img": "img/rey.jpg",
+     "short": "Ден дуже чухається і мріє про спокійну зиму.", "letter": "",
+     "np": {"city": "Гостомель", "branch": "Відділення №1", "recipient": "ТЕСТ Отримувач", "phone": "+380000000000"}},
+    {"id": "rey", "name": "Рей", "species": "cat", "shelter": "Gostomel Shelter", "img": "img/rey.jpg",
      "gift": "Оплата рахунку ветеринара", "amount": "", "price": 1500, "type": "money",
-     "short": "Рею потрібне обстеження.", "letter": ""}
+     "short": "Рею потрібне обстеження.", "letter": "",
+     "requisites": "ТЕСТ: отримувач, IBAN UA000000000000000000000000000, ЄДРПОУ 00000000"},
+    {"id": "tom", "name": "Том", "species": "cat", "shelter": "Інший притулок", "img": "img/tom.jpg",
+     "gift": "Корм для котів", "amount": "10 кг", "price": 1200, "type": "item",
+     "short": "Адреси НП ще немає — бажання не публікується і не бронюється.", "letter": ""}
   ]
 }

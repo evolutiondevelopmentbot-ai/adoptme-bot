@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, Message
 from . import keyboards as K
 from . import texts as T
 from .context import App
-from .db import BookingError
+from .db import BookingError, bookable
 
 log = logging.getLogger(__name__)
 router = Router(name="user")
@@ -108,6 +108,13 @@ async def show_menu(msg: Message, text: str = "Меню 👇") -> None:
     await msg.answer(text, reply_markup=K.main_menu())
 
 
+async def closed_reply(msg: Message, app: App, uid: int) -> None:
+    """Акція завершена: подяка + сайт; якщо є чинні броні — меню для них."""
+    await msg.answer(T.BOOKING_CLOSED, reply_markup=K.site(app.cfg.site_url))
+    if app.store.user_bookings(uid, ("booked", "sent")):
+        await msg.answer(T.BOOKING_CLOSED_HAS_BOOKINGS, reply_markup=K.main_menu())
+
+
 # ---------- /start ----------
 
 @router.message(CommandStart())
@@ -117,6 +124,9 @@ async def cmd_start(msg: Message, command: CommandObject, app: App) -> None:
     m = WISH_ID_RE.match(arg)
     if not m:
         # start=start, порожній або некоректний payload — просто вітання.
+        if app.booking_closed():
+            await closed_reply(msg, app, msg.from_user.id)
+            return
         await msg.answer(T.WELCOME, reply_markup=K.main_menu())
         await msg.answer("👇", reply_markup=K.site(app.cfg.site_url))
         return
@@ -131,8 +141,7 @@ async def open_wish(msg: Message, app: App, wish_id: str, user_id: int) -> None:
     state, b = app.store.wish_state(wish_id)
     if b is not None and b["user_id"] == user_id and state == "booked":
         await msg.answer(T.YOURS_ALREADY, reply_markup=K.main_menu())
-        await msg.answer(T.booked(w, b, app.shelters.get(w["shelter"])),
-                         disable_web_page_preview=True)
+        await msg.answer(T.booked(w, b), disable_web_page_preview=True)
         return
     if state == "done":
         await msg.answer(T.ALREADY_DONE, reply_markup=K.site(app.cfg.site_url))
@@ -141,7 +150,10 @@ async def open_wish(msg: Message, app: App, wish_id: str, user_id: int) -> None:
         await msg.answer(T.TAKEN, reply_markup=K.site(app.cfg.site_url))
         return
     if app.booking_closed():
-        await msg.answer(T.BOOKING_CLOSED, reply_markup=K.main_menu())
+        await closed_reply(msg, app, user_id)
+        return
+    if not bookable(w):
+        await msg.answer(T.NOT_READY, reply_markup=K.site(app.cfg.site_url))
         return
     await send_wish_card(msg, app, w, K.ik(
         [(T.BTN_YES_WISH, f"wish:{wish_id}")],
@@ -161,8 +173,8 @@ async def cb_wish_yes(cq: CallbackQuery, app: App, bot: Bot) -> None:
     if state != "available":
         await open_wish(msg, app, wish_id, uid)
         return
-    if app.booking_closed():
-        await msg.answer(T.BOOKING_CLOSED, reply_markup=K.main_menu())
+    if app.booking_closed() or not bookable(w):
+        await open_wish(msg, app, wish_id, uid)
         return
     n = len(app.store.user_bookings(uid, ("booked",)))
     if app.cfg.max_active_per_user and n >= app.cfg.max_active_per_user:
@@ -170,20 +182,33 @@ async def cb_wish_yes(cq: CallbackQuery, app: App, bot: Bot) -> None:
         return
     app.store.clear_state(uid)
     d = app.store.start_draft(uid, username_of(cq), wish_id, app.now())
-    profile = app.store.get_user(uid)
-    if profile and profile.get("full_name") and profile.get("phone") \
-            and profile.get("anonymous") is not None:
-        d = app.store.update_draft(d["id"], app.now(), step="saved")
-    else:
-        d = app.store.update_draft(d["id"], app.now(), step="name")
+    p = app.store.get_user(uid)
+    d = app.store.update_draft(d["id"], app.now(), step=first_step(app, uid),
+                               consent_at=(p or {}).get("consent_at"))
     await ask_step(msg, app, d)
+
+
+def first_step(app: App, uid: int) -> str:
+    """Згода -> (збережені дані | ім'я)."""
+    p = app.store.get_user(uid)
+    if not p or not p.get("consent_at"):
+        return "consent"
+    if p.get("full_name") and p.get("phone") and p.get("anonymous") is not None:
+        return "saved"
+    return "name"
 
 
 # ---------- кроки чернетки ----------
 
 async def ask_step(msg: Message, app: App, d: dict) -> None:
     step = d["step"]
-    if step == "name":
+    if step == "consent":
+        await msg.answer(T.consent(app.cfg.pd_controller, app.cfg.pd_keep_until,
+                                   app.cfg.privacy_url),
+                         disable_web_page_preview=True,
+                         reply_markup=K.ik([(T.BTN_AGREE, f"d:agree:{d['id']}")],
+                                           [(T.BTN_CANCEL_DRAFT, f"d:cancel:{d['id']}")]))
+    elif step == "name":
         await msg.answer(T.ASK_NAME, reply_markup=K.REMOVE)
     elif step == "phone":
         await msg.answer(T.ASK_PHONE, reply_markup=K.share_phone())
@@ -207,7 +232,7 @@ async def ask_step(msg: Message, app: App, d: dict) -> None:
                                            [(T.BTN_EDIT_DATA, f"d:restart:{d['id']}")]))
     elif step == "confirm":
         w = app.store.get_wish(d["wish_id"])
-        await msg.answer(T.summary(w, d, app.cfg.privacy_url, app.cfg.hold_days),
+        await msg.answer(T.summary(w, d, app.cfg.hold_days),
                          disable_web_page_preview=True,
                          reply_markup=K.ik([(T.BTN_CONFIRM, f"d:confirm:{d['id']}")],
                                            [(T.BTN_RESTART, f"d:restart:{d['id']}"),
@@ -234,13 +259,16 @@ async def cb_draft(cq: CallbackQuery, app: App, bot: Bot) -> None:
     now = app.now()
     await msg.edit_reply_markup(reply_markup=None)
 
-    if action == "saved" and d["step"] == "saved":
+    if action == "agree" and d["step"] == "consent":
+        app.store.set_consent(uid, d["id"], now)
+        d = app.store.update_draft(d["id"], now, step=first_step(app, uid))
+    elif action == "saved" and d["step"] == "saved":
         p = app.store.get_user(uid)
         d = app.store.update_draft(d["id"], now, full_name=p["full_name"], phone=p["phone"],
                                    person_type=p["person_type"], org_name=p["org_name"],
                                    anonymous=p["anonymous"], signature=p["signature"],
                                    step="confirm")
-    elif action == "restart":
+    elif action == "restart" and d["step"] != "consent":
         d = app.store.update_draft(d["id"], now, step="name")
     elif action == "continue":
         pass
@@ -265,7 +293,8 @@ async def cb_draft(cq: CallbackQuery, app: App, bot: Bot) -> None:
 
 async def confirm(msg: Message, app: App, bot: Bot, d: dict) -> None:
     if app.booking_closed():
-        await msg.answer(T.BOOKING_CLOSED, reply_markup=K.main_menu())
+        app.store.cancel_draft(d["id"], app.now(), "closed")
+        await closed_reply(msg, app, d["user_id"])
         return
     try:
         b = app.store.confirm_booking(d["id"], app.now(), app.cfg.hold_seconds,
@@ -275,6 +304,8 @@ async def confirm(msg: Message, app: App, bot: Bot, d: dict) -> None:
             app.store.cancel_draft(d["id"], app.now(), "taken")
             await msg.answer(T.TAKEN, reply_markup=K.site(app.cfg.site_url))
             await show_menu(msg)
+        elif ex.code == "not_ready":
+            await msg.answer(T.NOT_READY, reply_markup=K.site(app.cfg.site_url))
         elif ex.code == "limit":
             n = len(app.store.user_bookings(d["user_id"], ("booked",)))
             await msg.answer(T.LIMIT.format(n=n), reply_markup=K.main_menu())
@@ -282,8 +313,8 @@ async def confirm(msg: Message, app: App, bot: Bot, d: dict) -> None:
             await msg.answer(T.BAD_LINK, reply_markup=K.site(app.cfg.site_url))
         return
     w = app.store.get_wish(b["wish_id"])
-    await msg.answer(T.booked(w, b, app.shelters.get(w["shelter"])),
-                     reply_markup=K.main_menu(), disable_web_page_preview=True)
+    await msg.answer(T.booked(w, b), reply_markup=K.main_menu(),
+                     disable_web_page_preview=True)
     await notify_team(bot, app, T.team_booked(b, w, b["username"]))
 
 
@@ -336,11 +367,12 @@ async def menu_faq(msg: Message, app: App) -> None:
 
 @router.message(F.text == T.BTN_TEAM)
 async def menu_team(msg: Message, app: App) -> None:
-    if not app.cfg.team_chat_id:
-        await msg.answer(T.NO_TEAM_CHAT)
+    app.store.clear_state(msg.from_user.id)
+    u = app.cfg.support_username
+    if not u:
+        await msg.answer(T.SUPPORT_UNSET, reply_markup=K.main_menu())
         return
-    app.store.set_state(msg.from_user.id, "ask_team")
-    await msg.answer(T.ASK_QUESTION, reply_markup=K.main_menu())
+    await msg.answer(T.support(u), reply_markup=K.ik([(T.BTN_SUPPORT, f"url:https://t.me/{u}")]))
 
 
 @router.message(F.text == T.BTN_MY)
@@ -463,38 +495,12 @@ async def handle_proof(msg: Message, app: App, bot: Bot, booking_id: int) -> Non
             log.error("team proof notify failed: %s", ex)
 
 
-async def forward_to_team(msg: Message, app: App, bot: Bot) -> None:
-    uid = msg.from_user.id
-    active = app.store.user_bookings(uid, ("booked", "sent"))
-    head = (f"💬 Повідомлення від {T.e(msg.from_user.full_name)}"
-            + (f" (@{T.e(msg.from_user.username)})" if msg.from_user.username else "")
-            + f", id <code>{uid}</code>")
-    if active:
-        head += "\nАктивні броні: " + ", ".join(f"№ {b['id']} {T.e(b['wish_name'])}"
-                                                for b in active)
-    head += "\n<i>Щоб відповісти — reply на це або наступне повідомлення.</i>"
-    h = await notify_team(bot, app, head)
-    if h is None:
-        await msg.answer(T.NO_TEAM_CHAT)
-        return
-    app.store.remember_support_msg(h.message_id, uid)
-    try:
-        c = await bot.copy_message(app.cfg.team_chat_id, msg.chat.id, msg.message_id)
-        app.store.remember_support_msg(c.message_id, uid)
-    except TelegramAPIError as ex:
-        log.error("copy to team failed: %s", ex)
-    await msg.answer(T.QUESTION_SENT, reply_markup=K.main_menu())
-
-
 # ---------- усе інше (текст, контакт, фото) ----------
 
 @router.message()
 async def any_message(msg: Message, app: App, bot: Bot) -> None:
     uid = msg.from_user.id
     state, payload = app.store.get_state(uid)
-    if state == "ask_team":
-        await forward_to_team(msg, app, bot)
-        return
     if state == "proof":
         await handle_proof(msg, app, bot, int(payload))
         return

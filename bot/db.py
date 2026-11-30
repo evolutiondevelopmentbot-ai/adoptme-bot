@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -35,6 +34,7 @@ CREATE TABLE IF NOT EXISTS wishes (
     manual_done_by TEXT DEFAULT '',
     sort INTEGER DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1
+    -- решта колонок додається міграцією нижче (MIGRATIONS)
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -89,6 +89,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_one_draft
 CREATE INDEX IF NOT EXISTS ix_bookings_user ON bookings(user_id);
 CREATE INDEX IF NOT EXISTS ix_bookings_status ON bookings(status);
 
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+
 -- Стан діалогу (що бот зараз чекає від людини), переживає перезапуск.
 CREATE TABLE IF NOT EXISTS user_state (
     user_id INTEGER PRIMARY KEY,
@@ -111,8 +113,36 @@ CREATE TABLE IF NOT EXISTS support_owner (
 );
 """
 
-PUBLIC_FIELDS = ("id", "name", "shelter", "img", "gift", "amount", "price",
+# Колонки, додані після першої версії. Додаються автоматично до наявної бази.
+MIGRATIONS = [
+    ("wishes", "species", "TEXT DEFAULT ''"),
+    ("wishes", "np_city", "TEXT DEFAULT ''"),
+    ("wishes", "np_branch", "TEXT DEFAULT ''"),
+    ("wishes", "np_recipient", "TEXT DEFAULT ''"),
+    ("wishes", "np_phone", "TEXT DEFAULT ''"),
+    ("wishes", "requisites", "TEXT DEFAULT ''"),
+    ("wishes", "published", "INTEGER NOT NULL DEFAULT 1"),
+    ("users", "consent_at", "REAL"),
+    ("bookings", "consent_at", "REAL"),
+    ("bookings", "proof_uploaded", "INTEGER NOT NULL DEFAULT 0"),
+    ("bookings", "purged_at", "REAL"),
+]
+
+PUBLIC_FIELDS = ("id", "name", "species", "shelter", "img", "gift", "amount", "price",
                  "priceMax", "type", "short", "letter", "status", "doneBy")
+
+
+def deliverable(w: dict) -> bool:
+    """Чи є куди відправити подарунок: НП для речей, реквізити для грошей."""
+    if w.get("type") == "money":
+        return bool((w.get("requisites") or "").strip())
+    return all((w.get(k) or "").strip() for k in ("np_city", "np_branch", "np_recipient",
+                                                    "np_phone"))
+
+
+def bookable(w: dict | None) -> bool:
+    return bool(w) and bool(w.get("active", 1)) and bool(w.get("published", 1)) \
+        and deliverable(w)
 
 
 class BookingError(Exception):
@@ -139,6 +169,10 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
+        for table, col, decl in MIGRATIONS:
+            cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
 
     # ---------- службове ----------
     def tx(self):
@@ -152,33 +186,38 @@ class Store:
 
     # ---------- бажання ----------
     def load_wishes(self, wishes: list[dict]) -> int:
-        """Оновлює каталог бажань із файлу. Бажання, яких немає у файлі,
-        стають неактивними (але історія броней зберігається)."""
+        """Оновлює каталог нормалізованими записами (див. catalog.py).
+        Бажання, яких немає в новому списку, стають неактивними (історія броней лишається).
+        Порожній список ігнорується — щоб збій джерела не «вимкнув» усі бажання."""
+        if not wishes:
+            return 0
         ids = []
         with self.tx() as c:
             for i, w in enumerate(wishes):
-                wid = str(w["id"]).strip()
-                ids.append(wid)
-                manual = w.get("status", "")
-                manual = manual if manual in ("booked", "done") else ""
+                ids.append(w["id"])
                 c.execute(
-                    """INSERT INTO wishes (id, name, shelter, img, gift, amount, price, price_max,
-                           type, short, letter, manual_status, manual_done_by, sort, active)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)
-                       ON CONFLICT(id) DO UPDATE SET name=excluded.name, shelter=excluded.shelter,
+                    """INSERT INTO wishes (id, name, species, shelter, img, gift, amount, price,
+                           price_max, type, short, letter, manual_status, manual_done_by,
+                           np_city, np_branch, np_recipient, np_phone, requisites, published,
+                           sort, active)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)
+                       ON CONFLICT(id) DO UPDATE SET name=excluded.name,
+                           species=excluded.species, shelter=excluded.shelter,
                            img=excluded.img, gift=excluded.gift, amount=excluded.amount,
                            price=excluded.price, price_max=excluded.price_max, type=excluded.type,
                            short=excluded.short, letter=excluded.letter,
                            manual_status=excluded.manual_status,
-                           manual_done_by=excluded.manual_done_by, sort=excluded.sort, active=1""",
-                    (wid, w["name"], w["shelter"], w.get("img", ""), w["gift"],
-                     w.get("amount", ""), w.get("price"), w.get("priceMax"),
-                     w.get("type", "item"), w.get("short", ""), w.get("letter", ""),
-                     manual, w.get("doneBy", "") if manual == "done" else "", i),
-                )
-            if ids:
-                marks = ",".join("?" * len(ids))
-                c.execute(f"UPDATE wishes SET active=0 WHERE id NOT IN ({marks})", ids)
+                           manual_done_by=excluded.manual_done_by,
+                           np_city=excluded.np_city, np_branch=excluded.np_branch,
+                           np_recipient=excluded.np_recipient, np_phone=excluded.np_phone,
+                           requisites=excluded.requisites, published=excluded.published,
+                           sort=excluded.sort, active=1""",
+                    (w["id"], w["name"], w["species"], w["shelter"], w["img"], w["gift"],
+                     w["amount"], w["price"], w["priceMax"], w["type"], w["short"], w["letter"],
+                     w["status"], w["doneBy"], w["np_city"], w["np_branch"], w["np_recipient"],
+                     w["np_phone"], w["requisites"], int(w["published"]), i))
+            marks = ",".join("?" * len(ids))
+            c.execute(f"UPDATE wishes SET active=0 WHERE id NOT IN ({marks})", ids)
         return len(ids)
 
     def get_wish(self, wish_id: str) -> dict | None:
@@ -197,8 +236,10 @@ class Store:
     def public_wishes(self) -> list[dict]:
         """Лише публічні поля — це віддається сайту. Жодних ПІБ, телефонів, ТТН."""
         out = []
-        for w in self.q("SELECT * FROM wishes WHERE active=1 ORDER BY sort, id"):
+        for w in self.q("SELECT * FROM wishes WHERE active=1 AND published=1 ORDER BY sort, id"):
             status, b = self.wish_state(w["id"])
+            if status == "available" and not deliverable(w):
+                continue  # без адреси НП / реквізитів не публікуємо
             done_by = ""
             if status == "done":
                 if b is not None:
@@ -206,7 +247,8 @@ class Store:
                 else:
                     done_by = w["manual_done_by"] or ""
             out.append({
-                "id": w["id"], "name": w["name"], "shelter": w["shelter"], "img": w["img"],
+                "id": w["id"], "name": w["name"], "species": w["species"] or "",
+                "shelter": w["shelter"], "img": w["img"],
                 "gift": w["gift"], "amount": w["amount"], "price": w["price"],
                 "priceMax": w["price_max"], "type": w["type"], "short": w["short"],
                 "letter": w["letter"], "status": status, "doneBy": done_by,
@@ -228,6 +270,13 @@ class Store:
                    updated_at=excluded.updated_at""",
             (b["user_id"], b["username"], b["full_name"], b["phone"], b["person_type"],
              b["org_name"], b["anonymous"], b["signature"], now))
+
+    def set_consent(self, user_id: int, booking_id: int, now: float) -> None:
+        self.conn.execute("INSERT INTO users (user_id, consent_at, updated_at) VALUES (?,?,?) "
+                          "ON CONFLICT(user_id) DO UPDATE SET consent_at=excluded.consent_at",
+                          (user_id, now, now))
+        self.conn.execute("UPDATE bookings SET consent_at=?, updated_at=? WHERE id=? "
+                          "AND status='draft'", (now, now, booking_id))
 
     def set_user_blocked(self, user_id: int, blocked: bool) -> None:
         self.conn.execute("INSERT INTO users (user_id, blocked) VALUES (?, ?) "
@@ -259,7 +308,7 @@ class Store:
 
     def update_draft(self, booking_id: int, now: float, **fields) -> dict:
         allowed = {"step", "full_name", "phone", "person_type", "org_name", "anonymous",
-                   "signature", "username"}
+                   "signature", "username", "consent_at"}
         assert set(fields) <= allowed, fields
         sets = ", ".join(f"{k}=?" for k in fields)
         self.conn.execute(
@@ -282,13 +331,16 @@ class Store:
                                    (booking_id,)).fetchone())
                 if b is None or b["status"] != "draft":
                     raise BookingError("not_draft", b)
-                if not b["full_name"] or not b["phone"] or b["anonymous"] is None \
+                if not b["consent_at"] or not b["full_name"] or not b["phone"] \
+                        or b["anonymous"] is None \
                         or (not b["anonymous"] and not b["signature"]):
                     raise BookingError("incomplete", b)
                 w = _row(c.execute("SELECT * FROM wishes WHERE id=? AND active=1",
                                    (b["wish_id"],)).fetchone())
-                if w is None:
+                if w is None or not w["published"]:
                     raise BookingError("no_wish", b)
+                if not deliverable(w):
+                    raise BookingError("not_ready", b)
                 taken = c.execute(f"SELECT 1 FROM bookings WHERE wish_id=? AND status IN "
                                   f"{ACTIVE}", (b["wish_id"],)).fetchone()
                 if taken or w["manual_status"]:
@@ -382,8 +434,9 @@ class Store:
         return self.get_booking(booking_id)
 
     def set_deadline(self, booking_id: int, deadline: float, now: float) -> None:
-        self.conn.execute("""UPDATE bookings SET deadline=?, reminders_sent='', updated_at=?
-                             WHERE id=? AND status='booked'""", (deadline, now, booking_id))
+        self.conn.execute("""UPDATE bookings SET deadline=?, reminders_sent='', updated_at=?,
+                             airtable_dirty=1 WHERE id=? AND status='booked'""",
+                          (deadline, now, booking_id))
 
     def set_signature(self, booking_id: int, signature: str, now: float) -> None:
         anonymous = 0 if signature else 1
@@ -414,7 +467,36 @@ class Store:
                       (sent_before,))
 
     def set_thanks_nudged(self, booking_id: int) -> None:
-        self.conn.execute("UPDATE bookings SET thanks_nudged=1 WHERE id=?", (booking_id,))
+        self.conn.execute("UPDATE bookings SET thanks_nudged=1, airtable_dirty=1, updated_at=? "
+                          "WHERE id=?", (time.time(), booking_id))
+
+    # ---------- видалення персональних даних після акції ----------
+    def purge_personal_data(self, now: float) -> int:
+        """Знеособлює всі броні й видаляє профілі. Лишається лише статистика
+        (яке бажання, коли, статус). Зміни підуть і в Airtable (airtable_dirty=1)."""
+        with self.tx() as c:
+            n = c.execute("""UPDATE bookings SET full_name='', phone='', username='', org_name='',
+                                 signature=CASE WHEN status='received' THEN signature ELSE '' END,
+                                 user_id=0, proof_file_id='', step='',
+                                 status=CASE WHEN status='draft' THEN 'cancelled' ELSE status END,
+                                 purged_at=?, updated_at=?, airtable_dirty=1
+                             WHERE purged_at IS NULL""", (now, now)).rowcount
+            c.execute("DELETE FROM users")
+            c.execute("DELETE FROM user_state")
+            c.execute("DELETE FROM support_messages")
+            c.execute("DELETE FROM support_owner")
+            c.execute("INSERT OR REPLACE INTO meta VALUES ('purged_at', ?)", (str(now),))
+        return n
+
+    def purged(self) -> bool:
+        return self.one("SELECT v FROM meta WHERE k='purged_at'") is not None
+
+    def set_proof_uploaded(self, booking_id: int) -> None:
+        self.conn.execute("UPDATE bookings SET proof_uploaded=1 WHERE id=?", (booking_id,))
+
+    def proofs_to_upload(self) -> list[dict]:
+        return self.q("""SELECT * FROM bookings WHERE proof_file_id<>'' AND proof_uploaded=0
+                         AND airtable_id<>'' AND purged_at IS NULL""")
 
     def all_bookings(self, include_drafts: bool = False) -> list[dict]:
         where = "" if include_drafts else "WHERE b.status<>'draft'"
@@ -480,22 +562,3 @@ class _Tx:
         else:
             self.conn.execute("ROLLBACK")
         return False
-
-
-@dataclass
-class Shelters:
-    data: dict[str, dict]
-
-    @classmethod
-    def load(cls, path: Path) -> "Shelters":
-        if not path.exists():
-            return cls({})
-        return cls(json.loads(path.read_text(encoding="utf-8")))
-
-    def get(self, name: str) -> dict:
-        return self.data.get(name, {})
-
-
-def load_wishes_file(path: Path) -> list[dict]:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return data["wishes"] if isinstance(data, dict) else data

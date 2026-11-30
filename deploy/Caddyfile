@@ -1,0 +1,14 @@
+# HTTPS для JSON-адреси (сертифікат Caddy отримує сам).
+# Поки немає домену — можна взяти <IP-сервера>.sslip.io, напр. 203-0-113-7.sslip.io
+# Наружу віддаємо ЛИШЕ /wishes.json і /health.
+
+bot.example.com {
+	@public path /wishes.json /health
+	handle @public {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle_path /test/* {
+		reverse_proxy 127.0.0.1:8081
+	}
+	respond 404
+}

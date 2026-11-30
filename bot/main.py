@@ -18,7 +18,8 @@ from . import handlers_team, handlers_user
 from .airtable import AirtableSync
 from .config import load_config
 from .context import App
-from .db import Shelters, Store, load_wishes_file
+from .catalog import from_file
+from .db import Store
 from .scheduler import run_scheduler
 from .web import make_web_app
 
@@ -34,8 +35,9 @@ def build_dispatcher(app: App) -> Dispatcher:
 def build_app() -> App:
     cfg = load_config()
     store = Store(cfg.db_path)
-    store.load_wishes(load_wishes_file(cfg.wishes_path))
-    return App(cfg=cfg, store=store, shelters=Shelters.load(cfg.shelters_path))
+    if not (cfg.airtable_enabled and cfg.airtable_wishes_enabled):
+        store.load_wishes(from_file(cfg.wishes_path))  # каталог із файлу
+    return App(cfg=cfg, store=store)
 
 
 async def main() -> None:
@@ -54,8 +56,13 @@ async def main() -> None:
 
     extra = None
     if app.cfg.airtable_enabled:
-        extra = AirtableSync(app, bot).run_once
+        app.airtable = AirtableSync(app, bot)
+        extra = app.airtable.run_once
         logging.info("Airtable sync enabled")
+        try:
+            await extra()  # одразу підтягуємо каталог, щоб бот не стартував порожнім
+        except Exception:  # noqa: BLE001 — Airtable недоступний: стартуємо, спробуємо згодом
+            logging.exception("initial Airtable sync failed")
     sched = asyncio.create_task(run_scheduler(app, bot, extra))
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
