@@ -70,26 +70,14 @@ Telegram-бот для бронювання бажань тваринок + пу
 У «Учасниках» колонки з описом «КОМАНДА: …» заповнює команда, решту — бот (ручні правки бот перезапише).
 Помилки в рядках «Бажання» (некоректний id, дубль, немає імені) — у лог і в `TEAM_CHAT_ID`, якщо задано.
 
-## Розгортання на VPS (Ubuntu/Debian)
+## Розгортання
 
-```bash
-sudo apt install -y python3-venv sqlite3 caddy
-sudo useradd -r -s /usr/sbin/nologin adoptme
-sudo git clone https://github.com/evolutiondevelopmentbot-ai/adoptme-bot /opt/adoptme-bot
-cd /opt/adoptme-bot && sudo python3 -m venv .venv && sudo .venv/bin/pip install -r requirements.txt
-sudo cp .env.example .env && sudo nano .env          # токени, SUPPORT_USERNAME, ...
-sudo mkdir -p data && sudo chown -R adoptme:adoptme data && sudo chmod 600 .env && sudo chown adoptme .env
-sudo cp deploy/adoptme-bot@.service /etc/systemd/system/
-sudo systemctl enable --now adoptme-bot@adoptme-bot
-sudo cp deploy/Caddyfile /etc/caddy/Caddyfile && sudo nano /etc/caddy/Caddyfile   # свій домен
-sudo systemctl reload caddy
-```
+Покрокова інструкція — **[DEPLOY.md](DEPLOY.md)**. Коротко:
 
-- Поки немає домену — `<IP-з-дефісами>.sslip.io` у Caddyfile дає справжній HTTPS.
-- **Тестовий бот** — друга копія в `/opt/adoptme-bot-test` зі своїм `.env` (інший `BOT_TOKEN`, `PORT=8081`, `DAY_SECONDS=600`, окрема база Airtable або `AIRTABLE_WISHES=0`), `systemctl enable --now adoptme-bot@adoptme-bot-test`. JSON тестового — `https://<хост>/test/wishes.json`.
-- Бекап: `deploy/backup.sh` у cron раз на добу.
-- Оновлення: `cd /opt/adoptme-bot && sudo git pull && sudo systemctl restart adoptme-bot@adoptme-bot`.
-- Логи: `journalctl -u adoptme-bot@adoptme-bot -f`.
+- бот працює на сервері притулку як **окремий Docker-проєкт** (`/opt/adoptme-bot`, порт 8190; тестовий — `/opt/adoptme-bot-test`, 8191). Проєкти притулку (`/opt/chipbase`, Caddy 80/443, CRM 8100) він не чіпає;
+- push у `main` → тести → GitHub Actions розгортає **тестовий** бот; бойовий — вручну (Actions → Deploy → `prod`);
+- сайт отримує JSON через проксі Netlify (`_redirects`), тож HTTPS-сертифікат на сервері не потрібен;
+- прибрати: `deploy/remove.sh`, перенести: копія `data/bot.sqlite3` + новий `DEPLOY_HOST`.
 
 ⚠️ **Лише один екземпляр на один токен.** ⚠️ `data/bot.sqlite3` і `.env` — персональні дані й секрети: не комітити, не віддавати.
 

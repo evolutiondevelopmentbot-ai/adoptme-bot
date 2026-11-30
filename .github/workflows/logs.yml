@@ -1,0 +1,27 @@
+# Логи бота без SSH: Actions → Bot logs → Run workflow.
+name: Bot logs
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [test, prod]
+        default: test
+      lines:
+        default: "200"
+jobs:
+  logs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Логи
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          ssh-keyscan -T 15 "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          if [ "${{ inputs.target }}" = "prod" ]; then N=adoptme-bot; else N=adoptme-bot-test; fi
+          LINES=$(echo "${{ inputs.lines }}" | tr -cd '0-9'); LINES=${LINES:-200}
+          ssh -i ~/.ssh/deploy "${USER:-root}@$HOST" "cd /opt/$N && docker compose -p $N ps && docker compose -p $N logs --tail $LINES bot"

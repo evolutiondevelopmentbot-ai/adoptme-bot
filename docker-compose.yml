@@ -1,0 +1,25 @@
+# Бот «Різдвяні бажання звірят». Повністю окремий проєкт:
+#  - власна назва compose-проєкту (-p adoptme-bot / adoptme-bot-test) і власна мережа;
+#  - власний порт (HOST_PORT: 8190 бойовий, 8191 тестовий) — 80/443/8000/8100 не чіпає;
+#  - дані лише в ./data цієї теки; ліміти пам'яті й CPU, щоб не заважати сусідам.
+# Запуск: HOST_PORT=8190 docker compose -p adoptme-bot up -d --build
+services:
+  bot:
+    build: .
+    image: adoptme-bot:${APP_NAME:-adoptme-bot}
+    labels: {project: adoptme-bot}
+    env_file: .env
+    environment:
+      HTTP_HOST: 0.0.0.0
+      PORT: "8080"
+      DB_PATH: /app/data/bot.sqlite3
+    ports:
+      - "${HOST_PORT:-8190}:8080"   # назовні лише /wishes.json і /health
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}

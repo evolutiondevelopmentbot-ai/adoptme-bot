@@ -1,0 +1,118 @@
+# Тести → розгортання бота акції на сервер.
+#  - push у main  → ТЕСТОВИЙ бот  (/opt/adoptme-bot-test, порт 8191, секрет ENV_FILE_TEST)
+#  - вручну (Actions → Deploy → Run workflow → target=prod) → БОЙОВИЙ (/opt/adoptme-bot, порт 8190, ENV_FILE_PROD)
+# Якщо потрібного секрету немає — розгортання пропускається (тести все одно йдуть).
+#
+# Секрети (Settings → Secrets and variables → Actions):
+#   DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY — сервер і ключ для входу
+#   ENV_FILE_TEST, ENV_FILE_PROD            — увесь .env тестового / бойового бота
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Куди розгорнути"
+        type: choice
+        options: [test, prod]
+        default: test
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt pytest pytest-asyncio
+      - run: python -m pytest -q
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    concurrency:
+      group: adoptme-deploy-${{ github.event.inputs.target || 'test' }}
+      cancel-in-progress: false
+    env:
+      TARGET: ${{ github.event.inputs.target || 'test' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Параметри
+        id: p
+        env:
+          ENV_TEST: ${{ secrets.ENV_FILE_TEST }}
+          ENV_PROD: ${{ secrets.ENV_FILE_PROD }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          if [ "$TARGET" = "prod" ]; then
+            echo "name=adoptme-bot" >> "$GITHUB_OUTPUT"; echo "port=8190" >> "$GITHUB_OUTPUT"
+            HAVE="$ENV_PROD"
+          else
+            echo "name=adoptme-bot-test" >> "$GITHUB_OUTPUT"; echo "port=8191" >> "$GITHUB_OUTPUT"
+            HAVE="$ENV_TEST"
+          fi
+          if [ -z "$HAVE" ] || [ -z "$HOST" ]; then
+            echo "::warning::Немає секрету ENV_FILE_${TARGET^^} або DEPLOY_HOST — розгортання пропущено."
+            echo "go=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: SSH-ключ
+        if: steps.p.outputs.go == 'yes'
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          ssh-keyscan -T 15 "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          printf 'Host target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/deploy\n  IdentitiesOnly yes\n' \
+            "$HOST" "${USER:-root}" > ~/.ssh/config
+
+      - name: Підготувати сервер (Docker, порт)
+        if: steps.p.outputs.go == 'yes'
+        run: ssh target 'bash -s' -- "${{ steps.p.outputs.port }}" < deploy/server_setup.sh
+
+      - name: Скопіювати код і .env
+        if: steps.p.outputs.go == 'yes'
+        env:
+          ENV_TEST: ${{ secrets.ENV_FILE_TEST }}
+          ENV_PROD: ${{ secrets.ENV_FILE_PROD }}
+        run: |
+          DIR=/opt/${{ steps.p.outputs.name }}
+          ssh target "mkdir -p $DIR/data && chown 10001 $DIR/data"
+          rsync -az --delete --exclude .env --exclude data/ --exclude .venv --exclude .git \
+            --exclude __pycache__ --exclude tests ./ target:$DIR/
+          rsync -az data/wishes.json target:$DIR/data/wishes.json
+          if [ "$TARGET" = "prod" ]; then ENVF="$ENV_PROD"; else ENVF="$ENV_TEST"; fi
+          printf '%s\n' "$ENVF" | ssh target "umask 077 && cat > $DIR/.env"
+
+      - name: Запуск
+        if: steps.p.outputs.go == 'yes'
+        run: |
+          N=${{ steps.p.outputs.name }}
+          ssh target "cd /opt/$N && APP_NAME=$N HOST_PORT=${{ steps.p.outputs.port }} docker compose -p $N up -d --build --remove-orphans \
+            && docker image prune -f --filter label=project=adoptme-bot >/dev/null"
+
+      - name: Перевірити, що бот працює
+        if: steps.p.outputs.go == 'yes'
+        run: |
+          N=${{ steps.p.outputs.name }}
+          for i in $(seq 1 30); do
+            if ssh target "curl -fsS http://127.0.0.1:${{ steps.p.outputs.port }}/health" >/dev/null 2>&1; then
+              echo "✅ $N працює."
+              ssh target "cd /opt/$N && docker compose -p $N ps && docker compose -p $N logs --tail 20 bot"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::$N не відповів за 90 с"
+          ssh target "cd /opt/$N && docker compose -p $N ps && docker compose -p $N logs --tail 80 bot"
+          exit 1
